@@ -1,36 +1,86 @@
+<#
+    Cloudflare DDNS for Windows  (v2.0)
+    https://github.com/Joeytoup/cloudflare-ddns-windows
+
+    Detects the real public IPv4 of this network and keeps one or more
+    Cloudflare A records pointing at it. Meant to run as SYSTEM from a
+    scheduled task (see install.ps1). Works on Windows PowerShell 5.1.
+
+    Usage:
+      cloudflare-ddns.ps1            normal run (quiet when nothing changed)
+      cloudflare-ddns.ps1 -Force     ignore the local cache, compare with Cloudflare now
+      cloudflare-ddns.ps1 -Test      show every step on screen, change nothing
+
+    Exit codes: 0 = ok / nothing to do, 1 = error, 2 = public IP not confirmed
+
+    NOTE: this file is plain ASCII on purpose, so it runs the same on any
+    Windows language / code page.
+#>
+[CmdletBinding()]
+param(
+    [switch]$Force,
+    [switch]$Test,
+    # for testing only
+    [string]$ApiBase = 'https://api.cloudflare.com/client/v4'
+)
+
 $ErrorActionPreference = 'Stop'
+$ScriptVersion = '2.0'
 
-# 1. 显式加载 System.Net.Http 程序集（修复 PowerShell 5.1 找不到 HttpClientHandler 的问题）
-Add-Type -AssemblyName System.Net.Http
-
-$BaseDir   = 'C:\ProgramData\CloudflareDDNS'
+$BaseDir    = $PSScriptRoot
 $ConfigFile = Join-Path $BaseDir 'config.json'
 $LogFile    = Join-Path $BaseDir 'ddns.log'
 $CacheFile  = Join-Path $BaseDir 'last_ip.txt'
 
-# 强制禁用 .NET 全局默认代理设置（确保直连拨号 IP，不走 Clash/v2ray 等代理）
-[System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+# IP echo services. Defaults are services hosted in mainland China, so that a
+# rule-based proxy (Clash / sing-box TUN) sends them DIRECT and they see the
+# real line IP. Override with "IpSources" in config.json if needed.
+$DefaultIpSources = @(
+    'https://ddns.oray.com/checkip',
+    'https://ipv4.ddnspod.com',
+    'http://ip.3322.net',
+    'https://myip.ipip.net'
+)
 
-# 确保工作目录存在
-if (-not (Test-Path -LiteralPath $BaseDir)) {
-    New-Item -ItemType Directory -Path $BaseDir -Force | Out-Null
-}
+Add-Type -AssemblyName System.Net.Http
+
+# .NET Framework may default to old TLS versions; force TLS 1.2 (and 1.3 when available)
+try {
+    $proto = [System.Net.SecurityProtocolType]::Tls12
+    try { $proto = $proto -bor [System.Net.SecurityProtocolType]'Tls13' } catch { }
+    [System.Net.ServicePointManager]::SecurityProtocol = $proto
+} catch { }
+
+# Never use a system / environment proxy
+try { [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy } catch { }
 
 function Write-Log {
     param([string]$Message)
-    
-    # 日志超过 2MB 时自动重置
-    if ((Test-Path -LiteralPath $LogFile) -and ((Get-Item $LogFile).Length -gt 2MB)) {
-        Remove-Item $LogFile -Force
-    }
-    
-    $line = ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message)
-    Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
-    # 使用 Write-Host 避免变量泄漏污染函数返回值
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
     Write-Host $line
+    if ($Test) { return }
+    try {
+        # keep one previous log instead of deleting history
+        if ((Test-Path -LiteralPath $LogFile) -and ((Get-Item -LiteralPath $LogFile).Length -gt 1MB)) {
+            Move-Item -LiteralPath $LogFile -Destination ($LogFile + '.1') -Force
+        }
+        Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
+    } catch { }
 }
 
-# 强行绕过代理（直连）发起 HTTP 请求
+function Write-Detail {
+    # only shown in -Test mode
+    param([string]$Message)
+    if ($Test) { Write-Host ('    ' + $Message) }
+}
+
+function Get-InnerMessage {
+    param($ErrorRecord)
+    $e = $ErrorRecord.Exception
+    while ($e.InnerException) { $e = $e.InnerException }
+    return $e.Message
+}
+
 function Invoke-DirectRequest {
     param(
         [string]$Uri,
@@ -42,179 +92,176 @@ function Invoke-DirectRequest {
 
     $handler = New-Object System.Net.Http.HttpClientHandler
     $handler.UseProxy = $false
-    $handler.Proxy = $null
-
     $client = New-Object System.Net.Http.HttpClient($handler)
     $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
-
+    $request = $null
     try {
+        $request = New-Object System.Net.Http.HttpRequestMessage((New-Object System.Net.Http.HttpMethod($Method)), $Uri)
+        $null = $request.Headers.TryAddWithoutValidation('User-Agent', ('cloudflare-ddns-windows/{0}' -f $ScriptVersion))
         foreach ($key in $Headers.Keys) {
-            $null = $client.DefaultRequestHeaders.TryAddWithoutValidation($key, $Headers[$key])
+            $null = $request.Headers.TryAddWithoutValidation($key, [string]$Headers[$key])
+        }
+        if ($Body) {
+            $request.Content = New-Object System.Net.Http.StringContent($Body, [System.Text.Encoding]::UTF8, 'application/json')
         }
 
-        if ($Method -eq 'GET') {
-            $response = $client.GetAsync($Uri).GetAwaiter().GetResult()
-        }
-        elseif ($Method -eq 'PATCH') {
-            $content = New-Object System.Net.Http.StringContent($Body, [System.Text.Encoding]::UTF8, 'application/json')
-            # 显式实例化 HttpMethod("PATCH") 兼容 PS 5.1 .NET Framework
-            $httpMethod = New-Object System.Net.Http.HttpMethod('PATCH')
-            $request = New-Object System.Net.Http.HttpRequestMessage($httpMethod, $Uri)
-            $request.Content = $content
-            try {
-                $response = $client.SendAsync($request).GetAwaiter().GetResult()
-            }
-            finally {
-                $request.Dispose()
-                $content.Dispose()
-            }
-        }
-
-        $responseBody = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-
+        $response = $client.SendAsync($request).GetAwaiter().GetResult()
+        $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
         if (-not $response.IsSuccessStatusCode) {
-            throw ("HTTP Request Failed [{0}]: {1}" -f [int]$response.StatusCode, $responseBody)
+            if ($text.Length -gt 300) { $text = $text.Substring(0, 300) }
+            throw ('HTTP {0}: {1}' -f [int]$response.StatusCode, $text)
         }
-
-        return $responseBody
+        return $text
     }
     finally {
+        if ($request) { $request.Dispose() }
         $client.Dispose()
     }
 }
 
-function Get-PublicIPv4 {
-    $urls = @(
-        'https://api4.ipify.org',
-        'https://ipv4.icanhazip.com',
-        'https://checkip.amazonaws.com'
-    )
+function Test-PublicIPv4 {
+    param([string]$Ip)
+    $addr = $null
+    if (-not [System.Net.IPAddress]::TryParse($Ip, [ref]$addr)) { return $false }
+    if ($addr.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { return $false }
+    $b = $addr.GetAddressBytes()
+    if ($b[0] -eq 0 -or $b[0] -eq 10 -or $b[0] -eq 127 -or $b[0] -ge 224) { return $false }
+    if ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) { return $false }   # CGNAT
+    if ($b[0] -eq 169 -and $b[1] -eq 254) { return $false }
+    if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return $false }
+    if ($b[0] -eq 192 -and $b[1] -eq 168) { return $false }
+    if ($b[0] -eq 198 -and ($b[1] -eq 18 -or $b[1] -eq 19)) { return $false }   # fake-ip range
+    return $true
+}
 
-    $ips = @()
-    foreach ($url in $urls) {
+function Get-PublicIPv4 {
+    # Returns the IP only when at least $MinAgree different services report the same one.
+    param([string[]]$Sources, [int]$MinAgree, [string[]]$RejectIPs)
+
+    $votes = @{}
+    $notes = @()
+    foreach ($url in $Sources) {
         try {
-            $res = (Invoke-DirectRequest -Uri $url -TimeoutSec 5).Trim()
-            $address = $null
-            if ([System.Net.IPAddress]::TryParse($res, [ref]$address) -and $address.AddressFamily -eq 'InterNetwork') {
-                $ips += $res
-                Write-Log ('Direct IP source OK: {0} -> {1}' -f $url, $res)
-            } else {
-                Write-Log ('IP source returned invalid IPv4: {0} -> {1}' -f $url, $res)
+            $text = Invoke-DirectRequest -Uri $url -TimeoutSec 6
+            $m = [regex]::Match($text, '(?<![\d.])(\d{1,3}\.){3}\d{1,3}(?![\d.])')
+            if (-not $m.Success -or -not (Test-PublicIPv4 $m.Value)) {
+                $notes += ('{0} -> no usable IPv4' -f $url)
+                Write-Detail $notes[-1]
+                continue
+            }
+            $ip = $m.Value
+            $notes += ('{0} -> {1}' -f $url, $ip)
+            Write-Detail $notes[-1]
+            if ($votes.ContainsKey($ip)) { $votes[$ip]++ } else { $votes[$ip] = 1 }
+            if ($votes[$ip] -ge $MinAgree) {
+                if ($RejectIPs -contains $ip) {
+                    Write-Log ('Detected IP {0} is on the RejectIPs list (proxy exit?). Skip.' -f $ip)
+                    return $null
+                }
+                return $ip
             }
         }
         catch {
-            Write-Log ('IP source failed (Direct): {0} -> {1}' -f $url, $_.Exception.Message)
+            $notes += ('{0} -> failed: {1}' -f $url, (Get-InnerMessage $_))
+            Write-Detail $notes[-1]
         }
     }
 
-    if ($ips.Count -eq 0) {
-        throw 'No public IPv4 source succeeded via direct connection.'
-    }
-
-    $groups = $ips | Group-Object | Sort-Object Count -Descending
-    $best = $groups[0]
-
-    if ($best.Count -ge 2) {
-        Write-Log ('IP verification OK: {0} ({1} sources agreed)' -f $best.Name, $best.Count)
-        return [string]$best.Name
-    }
-
-    if ($ips.Count -eq 1) {
-        Write-Log ('Warning: Only 1 direct IP source responded ({0}). Using it as fallback.' -f $ips[0])
-        return [string]$ips[0]
-    }
-
-    Write-Log ('IP sources disagree: {0}; skip update.' -f ($ips -join ', '))
+    Write-Log ('Public IP NOT confirmed (need {0} services to agree). Nothing changed.' -f $MinAgree)
+    if (-not $Test) { foreach ($n in $notes) { Write-Log ('  ' + $n) } }
     return $null
 }
 
-Write-Log '========== DDNS START =========='
-
-try {
+function Invoke-Main {
     if (-not (Test-Path -LiteralPath $ConfigFile)) {
         throw ('Config file not found: {0}' -f $ConfigFile)
     }
-
     $config = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    $ApiToken   = [string]$config.ApiToken
-    $ZoneId     = [string]$config.ZoneId
-    $RecordName = [string]$config.RecordName
 
-    if ([string]::IsNullOrWhiteSpace($ApiToken) -or 
-        [string]::IsNullOrWhiteSpace($ZoneId) -or 
-        [string]::IsNullOrWhiteSpace($RecordName)) {
-        throw 'Missing required config parameters (ApiToken, ZoneId, or RecordName).'
+    $apiToken = ([string]$config.ApiToken).Trim()
+    $zoneId   = ([string]$config.ZoneId).Trim()
+    $records  = @($config.RecordName | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() })
+    if (-not $apiToken -or -not $zoneId -or $records.Count -eq 0) {
+        throw 'config.json: ApiToken, ZoneId and RecordName are required.'
+    }
+    if ($apiToken -like 'YOUR_*' -or $zoneId -like 'YOUR_*') {
+        throw 'config.json still contains the example placeholders. Fill it in first.'
     }
 
-    # 1. 强制直连获取公网真实 IP
-    $publicIp = Get-PublicIPv4
-    if ([string]::IsNullOrWhiteSpace($publicIp)) {
-        Write-Log 'No valid direct public IPv4 retrieved. Exit.'
-        exit 0
-    }
+    $sources = @($config.IpSources | Where-Object { $_ })
+    if ($sources.Count -eq 0) { $sources = $DefaultIpSources }
+    $minAgree = 2
+    if ($config.MinAgree) { $minAgree = [int]$config.MinAgree }
+    if ($minAgree -lt 1) { $minAgree = 1 }
+    $rejectIPs = @($config.RejectIPs | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() })
+    $recheckHours = 6
+    if ($null -ne $config.RecheckHours) { $recheckHours = [double]$config.RecheckHours }
 
-    # 2. 本地缓存检查（减少 Cloudflare API 频率限制）
-    if (Test-Path -LiteralPath $CacheFile) {
-        $cachedIp = (Get-Content -LiteralPath $CacheFile -Raw).Trim()
-        if ($cachedIp -eq $publicIp) {
-            Write-Log ('Direct Public IP ({0}) matches local cache. No update needed.' -f $publicIp)
-            exit 0
+    # 1. real public IP
+    $publicIp = Get-PublicIPv4 -Sources $sources -MinAgree $minAgree -RejectIPs $rejectIPs
+    if (-not $publicIp) { return 2 }
+    Write-Detail ('Public IPv4 confirmed: {0}' -f $publicIp)
+
+    # 2. local cache: skip Cloudflare when the IP is unchanged, but still do a
+    #    full comparison every $recheckHours so a record changed elsewhere gets fixed
+    if (-not $Force -and -not $Test -and (Test-Path -LiteralPath $CacheFile)) {
+        $cacheItem = Get-Item -LiteralPath $CacheFile
+        $cachedIp  = ([string](Get-Content -LiteralPath $CacheFile -Raw)).Trim()
+        $ageHours  = ((Get-Date) - $cacheItem.LastWriteTime).TotalHours
+        if ($cachedIp -eq $publicIp -and $ageHours -ge 0 -and $ageHours -lt $recheckHours) {
+            return 0
         }
     }
 
-    Write-Log ('Detected direct public IPv4: {0}' -f $publicIp)
-
-    $headers = @{
-        'Authorization' = ('Bearer {0}' -f $ApiToken)
-        'Accept'        = 'application/json'
+    # 3. Cloudflare
+    $headers = @{ 'Authorization' = ('Bearer {0}' -f $apiToken); 'Accept' = 'application/json' }
+    $allOk = $true
+    foreach ($name in $records) {
+        try {
+            $getUri = '{0}/zones/{1}/dns_records?type=A&name={2}' -f $ApiBase, $zoneId, [Uri]::EscapeDataString($name)
+            $resp = (Invoke-DirectRequest -Uri $getUri -Headers $headers -TimeoutSec 15) | ConvertFrom-Json
+            if (-not $resp.success) { throw 'Cloudflare returned success=false on lookup.' }
+            $found = @($resp.result)
+            if ($found.Count -eq 0) {
+                throw 'A record not found in this zone. Create it once in the Cloudflare dashboard.'
+            }
+            foreach ($rec in $found) {
+                $current = [string]$rec.content
+                if ($current -eq $publicIp) {
+                    Write-Log ('OK   {0} already {1}' -f $name, $publicIp)
+                    continue
+                }
+                if ($Test) {
+                    Write-Log ('TEST {0}: would change {1} -> {2}' -f $name, $current, $publicIp)
+                    continue
+                }
+                $patchUri = '{0}/zones/{1}/dns_records/{2}' -f $ApiBase, $zoneId, [string]$rec.id
+                $body = @{ content = $publicIp } | ConvertTo-Json -Compress
+                $patch = (Invoke-DirectRequest -Uri $patchUri -Method 'PATCH' -Headers $headers -Body $body -TimeoutSec 15) | ConvertFrom-Json
+                if (-not $patch.success) { throw 'Cloudflare returned success=false on update.' }
+                Write-Log ('UPDATED {0}: {1} -> {2}' -f $name, $current, $publicIp)
+            }
+        }
+        catch {
+            $allOk = $false
+            Write-Log ('ERROR {0}: {1}' -f $name, (Get-InnerMessage $_))
+        }
     }
 
-    # 3. 直连获取 Cloudflare DNS 记录
-    $encodedName = [Uri]::EscapeDataString($RecordName)
-    $getUri = 'https://api.cloudflare.com/client/v4/zones/{0}/dns_records?type=A&name={1}' -f $ZoneId, $encodedName
-    
-    $getResponseBody = Invoke-DirectRequest -Uri $getUri -Headers $headers -Method GET -TimeoutSec 10
-    $getResponse = $getResponseBody | ConvertFrom-Json
-
-    if (-not $getResponse.success) {
-        throw 'Cloudflare GET API returned success=false.'
+    if (-not $allOk) { return 1 }
+    if (-not $Test) {
+        # only remember the IP when every record is confirmed, so failures retry next run
+        Set-Content -LiteralPath $CacheFile -Value $publicIp -Encoding ASCII
     }
-    if ($getResponse.result.Count -eq 0) {
-        throw ('A record not found in Cloudflare: {0}' -f $RecordName)
-    }
+    return 0
+}
 
-    $record = $getResponse.result[0]
-    $currentIp = [string]$record.content
-    $recordId  = [string]$record.id
-
-    Write-Log ('Cloudflare remote IP: {0}' -f $currentIp)
-
-    # 4. 比对云端 IP 并更新
-    if ($currentIp -eq $publicIp) {
-        Write-Log 'IP unchanged on Cloudflare. Updating local cache.'
-        Set-Content -LiteralPath $CacheFile -Value $publicIp -Encoding UTF8
-        exit 0
-    }
-
-    Write-Log ('IP change detected: {0} -> {1}. Updating Cloudflare...' -f $currentIp, $publicIp)
-
-    $patchUri = 'https://api.cloudflare.com/client/v4/zones/{0}/dns_records/{1}' -f $ZoneId, $recordId
-    $bodyJson = @{ content = $publicIp } | ConvertTo-Json -Compress
-
-    $patchResponseBody = Invoke-DirectRequest -Uri $patchUri -Headers $headers -Method PATCH -Body $bodyJson -TimeoutSec 10
-    $patchResponse = $patchResponseBody | ConvertFrom-Json
-
-    if ($patchResponse.success) {
-        Write-Log ('Cloudflare update successful: {0} -> {1}' -f $RecordName, $publicIp)
-        Set-Content -LiteralPath $CacheFile -Value $publicIp -Encoding UTF8
-    } else {
-        throw 'Cloudflare PATCH API returned success=false.'
-    }
+$code = 1
+try {
+    $code = Invoke-Main
 }
 catch {
-    Write-Log ('ERROR: {0}' -f $_.Exception.Message)
-    exit 1
+    Write-Log ('ERROR: {0}' -f (Get-InnerMessage $_))
+    $code = 1
 }
-finally {
-    Write-Log '========== DDNS END =========='
-}
+exit $code

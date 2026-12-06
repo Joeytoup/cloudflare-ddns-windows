@@ -1,5 +1,5 @@
 {
   "ApiToken": "YOUR_CLOUDFLARE_API_TOKEN",
   "ZoneId": "YOUR_CLOUDFLARE_ZONE_ID",
-  "RecordName": "YOUR_DOMAIN_NAME"
+  "RecordName": "ddns.example.com"
 }

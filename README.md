@@ -11,18 +11,28 @@ Windows 上的无界面 DDNS：以 SYSTEM 身份在后台定时运行，取本�
 - **令牌只有管理员能读**：安装时把目录权限收紧到 SYSTEM 和管理员。
 - **日志安静**：没变化不写日志；超过 1MB 自动轮换，保留上一份。
 
-## 安装
+## 安装 / 升级（同一条命令）
+
+准备（只需一次）：
 
 1. 在 Cloudflare 创建 API 令牌：模板选"编辑区域 DNS"，区域资源只选要用的那个域名。
-2. 在 Cloudflare 里先手动建好那条 A 记录（内容随便填一个 IP，建议关闭代理小云朵）。
-3. 下载本仓库（Code → Download ZIP）并解压。
-4. 用**管理员** PowerShell 进入解压目录，运行：
+2. 在 Cloudflare 里先手动建好那条 A 记录（内容随便填一个 IP，关闭代理小云朵）。脚本只更新、不创建记录。
+
+用**管理员** PowerShell，整段粘贴：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+$t = Join-Path $env:TEMP 'cfddns'
+Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $t | Out-Null
+curl.exe -L -s -o "$t\src.zip" https://github.com/Joeytoup/cloudflare-ddns-windows/archive/refs/heads/main.zip
+Expand-Archive "$t\src.zip" $t
+powershell -ExecutionPolicy Bypass -File (Get-ChildItem $t -Recurse -Filter install.ps1).FullName
+Remove-Item $t -Recurse -Force
 ```
 
-5. 按提示填写配置：
+也可以手动：Code → Download ZIP，解压后在该目录运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。
+
+- **首次安装**：安装后按提示填配置，再试跑：
 
 ```powershell
 notepad C:\ProgramData\CloudflareDDNS\config.json
@@ -36,15 +46,15 @@ notepad C:\ProgramData\CloudflareDDNS\config.json
 }
 ```
 
-6. 试跑（只显示、不修改）：
-
 ```powershell
 powershell -ExecutionPolicy Bypass -File C:\ProgramData\CloudflareDDNS\cloudflare-ddns.ps1 -Test
 ```
 
-看到 `Public IPv4 confirmed: x.x.x.x` 且这个 IP 是你的宽带公网 IP，就可以了。之后任务每 5 分钟自动运行。
+看到 `Public IPv4 confirmed: x.x.x.x` 且这个 IP 是你的宽带公网 IP，就可以了。`-Test` 只显示、不修改。
 
-从 v1 升级：直接重新运行第 4 步即可，原来的 `config.json` 会保留，旧任务会被替换。
+- **升级 / 重装 / 从 v1 升级**：还是上面那段。原来的 `config.json` 会保留，旧任务被替换，装完自动试跑一次。
+
+安装位置是系统的 `%ProgramData%\CloudflareDDNS`（一般是 `C:\ProgramData\CloudflareDDNS`）：这是 Windows 给全机后台程序放数据的标准目录，安装时权限收紧到只有 SYSTEM 和管理员。不建议改到 `Program Files`（默认所有用户可读，令牌会暴露）。
 
 ## 可选配置
 
@@ -71,17 +81,54 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -IntervalMinutes 10
 
 ## 日常
 
+都在**管理员** PowerShell 里运行，不需要保留安装包。
+
 ```powershell
-# 看日志
+# 看日志（IP 变了有 UPDATED；每 6 小时一行 OK；其余时间不写是正常的）
 Get-Content C:\ProgramData\CloudflareDDNS\ddns.log -Tail 20
+# 看任务上次运行结果（0 正常，1 出错，2 公网 IP 未确认）
+Get-ScheduledTaskInfo -TaskName CloudflareDDNS | Select-Object LastRunTime, LastTaskResult, NextRunTime
+# 试跑：显示每一步，不修改任何东西
+powershell -ExecutionPolicy Bypass -File C:\ProgramData\CloudflareDDNS\cloudflare-ddns.ps1 -Test
 # 立即强制同步一次
 powershell -ExecutionPolicy Bypass -File C:\ProgramData\CloudflareDDNS\cloudflare-ddns.ps1 -Force
-# 看任务上次运行结果（0 正常，1 出错，2 公网 IP 未确认）
-Get-ScheduledTaskInfo -TaskName CloudflareDDNS
-# 卸载（保留目录和配置）
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
-# 彻底清除（连目录、配置、令牌、日志一起删）
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge
+# 换令牌 / 换域名：改配置后试跑一次
+notepad C:\ProgramData\CloudflareDDNS\config.json
+```
+
+## 卸载
+
+```powershell
+# 只停用：删除计划任务，保留目录和配置
+Stop-ScheduledTask -TaskName CloudflareDDNS -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName CloudflareDDNS -Confirm:$false
+# 彻底清除：再删目录（配置、令牌、日志全部删除，不可恢复）
+Remove-Item C:\ProgramData\CloudflareDDNS -Recurse -Force
+```
+
+手里有安装包时，等价命令是 `install.ps1 -Uninstall` 和 `install.ps1 -Uninstall -Purge`。彻底不用了，记得到 Cloudflare 把那个 API 令牌也删掉。
+
+## 排错
+
+先跑一次 `-Test`，对照输出：
+
+| 现象 | 原因和处理 |
+| --- | --- |
+| `Public IP NOT confirmed` | 查 IP 的服务不足两家一致。断网、服务暂时不通、或代理开了全局模式。恢复后下一轮自动正常，不会写错解析。 |
+| `... is on the RejectIPs list` | 查到的是你列入黑名单的代理出口 IP，已拒绝。把代理切回规则模式。 |
+| 查到的 IP 不是宽带 IP 而是节点 IP | 代理把国内查 IP 服务也代理了。改回规则模式，并把该 IP 填进 `RejectIPs`。 |
+| `A record not found in this zone` | 记录不存在或 `ZoneId` 填错。到 Cloudflare 手动建好 A 记录。 |
+| `ERROR ...` 带 401 / 403 / Authentication | 令牌失效或权限不够。重新建"编辑区域 DNS"令牌，填进 `config.json`。 |
+| `config.json still contains the example placeholders` | 配置还没填。 |
+| "对路径…的访问被拒绝" | 没用管理员 PowerShell；或目录权限坏了，用下面的命令修复。 |
+| `LastTaskResult` 是 267009 | 任务正在运行，过一会儿再看。 |
+
+修复目录权限（只有 SYSTEM 和管理员可读写）：
+
+```powershell
+takeown.exe /F C:\ProgramData\CloudflareDDNS /R /A /D Y | Out-Null
+icacls.exe C:\ProgramData\CloudflareDDNS /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+icacls.exe 'C:\ProgramData\CloudflareDDNS\*' /reset /T /C
 ```
 
 ## 文件
@@ -97,4 +144,13 @@ C:\ProgramData\CloudflareDDNS\
 ## 限制
 
 - 只处理 IPv4（A 记录）。
+- 没有失败提醒：连续失败只会记在 `ddns.log` 和任务的 `LastTaskResult` 里，不会主动通知。
+- 电脑关机或睡眠期间不运行；开机 1 分钟后补跑。
 - 宽带没有公网 IP（运营商大内网）时，解析到的地址从外面连不进来，这不是脚本能解决的。
+
+## 版本
+
+- **v2.0**（2026-12）：重写。SYSTEM 计划任务 + 安装脚本、国内查 IP 服务且两家一致才采信、定期与 Cloudflare 核对、多条记录、目录权限收紧、`-Test` 试跑、日志轮换。已在 Windows 10 专业版（PowerShell 5.1）实测：规则模式 TUN 开和关都取到真实 IP，SYSTEM 定时运行正常。
+- **v1**（2025-09）：初版，单脚本 + 手动 `schtasks`。
+
+维护和二次开发说明见 [AGENTS.md](AGENTS.md)。

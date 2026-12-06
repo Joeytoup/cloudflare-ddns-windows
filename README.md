@@ -151,6 +151,6 @@ C:\ProgramData\CloudflareDDNS\
 ## 版本
 
 - **v2.0**（2026-12）：重写。SYSTEM 计划任务 + 安装脚本、国内查 IP 服务且两家一致才采信、定期与 Cloudflare 核对、多条记录、目录权限收紧、`-Test` 试跑、日志轮换。已在 Windows 10 专业版（PowerShell 5.1）实测：规则模式 TUN 开和关都取到真实 IP，SYSTEM 定时运行正常。
-- **v1**（2025-09）：初版，单脚本 + 手动 `schtasks`。
+- **v1**（2026-09）：初版，单脚本 + 手动 `schtasks`。
 
 维护和二次开发说明见 [AGENTS.md](AGENTS.md)。

@@ -54,7 +54,7 @@ powershell -ExecutionPolicy Bypass -File C:\ProgramData\CloudflareDDNS\cloudflar
 | `MinAgree` | 2 | 至少几家查 IP 服务结果一致才采信 |
 | `RejectIPs` | 空 | 永不写入的 IP 列表，建议填上自己代理节点的出口 IP 作为兜底 |
 | `RecheckHours` | 6 | 每隔多少小时强制与 Cloudflare 核对一次 |
-| `IpSources` | 5 个国内服务 | 自定义查 IP 的地址列表 |
+| `IpSources` | 4 个国内服务 | 自定义查 IP 的地址列表 |
 
 ## 同步间隔
 
@@ -80,6 +80,8 @@ powershell -ExecutionPolicy Bypass -File C:\ProgramData\CloudflareDDNS\cloudflar
 Get-ScheduledTaskInfo -TaskName CloudflareDDNS
 # 卸载（保留目录和配置）
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+# 彻底清除（连目录、配置、令牌、日志一起删）
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge
 ```
 
 ## 文件

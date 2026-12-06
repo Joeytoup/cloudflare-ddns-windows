@@ -6,6 +6,7 @@
       powershell -ExecutionPolicy Bypass -File .\install.ps1
       powershell -ExecutionPolicy Bypass -File .\install.ps1 -IntervalMinutes 10
       powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+      powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge
 
     What it does:
       1. copies cloudflare-ddns.ps1 to C:\ProgramData\CloudflareDDNS
@@ -19,7 +20,9 @@
 param(
     [int]$IntervalMinutes = 5,
     [string]$InstallDir = (Join-Path $env:ProgramData 'CloudflareDDNS'),
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    # with -Uninstall: also delete the install folder (config.json, logs, everything)
+    [switch]$Purge
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,14 +35,30 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit 1
 }
 
+function Stop-DdnsTask {
+    # stop a run that is in progress, so files are not in use while we replace them
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+    }
+}
+
 if ($Uninstall) {
+    Stop-DdnsTask
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
         Write-Host ('Scheduled task "{0}" removed.' -f $TaskName)
     } else {
         Write-Host ('Scheduled task "{0}" was not installed.' -f $TaskName)
     }
-    Write-Host ('Files in {0} were left in place (config.json holds your token). Delete the folder yourself if you no longer need it.' -f $InstallDir)
+    if ($Purge) {
+        if (Test-Path -LiteralPath $InstallDir) {
+            Remove-Item -LiteralPath $InstallDir -Recurse -Force
+            Write-Host ('Folder {0} deleted (config, token and logs are gone).' -f $InstallDir)
+        }
+    } else {
+        Write-Host ('Files in {0} were left in place (config.json holds your token). Add -Purge to delete them too.' -f $InstallDir)
+    }
     exit 0
 }
 
@@ -56,6 +75,7 @@ if (-not (Test-Path -LiteralPath $srcScript)) {
 }
 
 # 1. files
+Stop-DdnsTask
 if (-not (Test-Path -LiteralPath $InstallDir)) {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 }

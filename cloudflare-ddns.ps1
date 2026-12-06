@@ -39,8 +39,7 @@ $DefaultIpSources = @(
     'https://ddns.oray.com/checkip',
     'https://ipv4.ddnspod.com',
     'http://ip.3322.net',
-    'https://myip.ipip.net',
-    'https://4.ipw.cn'
+    'https://myip.ipip.net'
 )
 
 Add-Type -AssemblyName System.Net.Http

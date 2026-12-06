@@ -1,6 +1,8 @@
-# 忽略包含敏感 API 密钥的配置文件
+# 含 API 令牌的配置
 config.json
 
-# 忽略本地运行生成的日志与缓存
+# 运行时生成
 ddns.log
+ddns.log.1
 last_ip.txt
+*.bak

@@ -104,9 +104,16 @@ if (-not (Test-Path -LiteralPath $dstConfig)) {
 }
 
 # 3. permissions: only SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544)
-& icacls.exe $InstallDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C /Q | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    Write-Host 'Warning: could not tighten folder permissions (icacls failed).' -ForegroundColor Yellow
+#    Set the rule on the folder only, then reset every file inside to inherit it.
+#    (Do NOT combine /inheritance:r with /T: that strips the files' own access.)
+& takeown.exe /F $InstallDir /R /A /D Y | Out-Null
+& icacls.exe $InstallDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null
+$aclOk = ($LASTEXITCODE -eq 0)
+& icacls.exe (Join-Path $InstallDir '*') /reset /T /C /Q | Out-Null
+if ($LASTEXITCODE -ne 0) { $aclOk = $false }
+try { $null = Get-Content -LiteralPath $dstConfig -TotalCount 1 -ErrorAction Stop } catch { $aclOk = $false }
+if (-not $aclOk) {
+    Write-Host 'Warning: folder permissions could not be set correctly. Check with: icacls' $InstallDir -ForegroundColor Yellow
 }
 
 # 4. scheduled task
@@ -132,7 +139,10 @@ $placeholder = $false
 try {
     $cfg = Get-Content -LiteralPath $dstConfig -Raw -Encoding UTF8 | ConvertFrom-Json
     if (([string]$cfg.ApiToken) -like 'YOUR_*' -or -not $cfg.ApiToken) { $placeholder = $true }
-} catch { $placeholder = $true }
+} catch {
+    Write-Host ('Warning: could not read config.json: {0}' -f $_.Exception.Message) -ForegroundColor Yellow
+    $placeholder = $true
+}
 
 if ($configIsNew -or $placeholder) {
     Write-Host ''

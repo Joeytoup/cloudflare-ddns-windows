@@ -115,7 +115,7 @@ begin
             if Code >= 0 then
             begin
               Result := Result + Chr(Code);
-              Inc(P, 4);
+              P := P + 4;
             end;
           end;
       else

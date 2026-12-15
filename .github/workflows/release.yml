@@ -1,0 +1,70 @@
+name: Release
+
+# Push a tag like v2.1.0 to build the Inno Setup exe + zip and attach both
+# to a GitHub Release. Run manually (workflow_dispatch) to just build and
+# download the artifacts without releasing.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp into the installer (no leading v)"
+        required: true
+        default: "2.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $v = $env:GITHUB_REF -replace '^refs/tags/v', ''
+          } else {
+            $v = '${{ inputs.version }}'
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Building version $v"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Compile installer exe
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer\cloudflare-ddns.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+
+      - name: Package zip (script fallback)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item installer\output\cloudflare-ddns-windows-setup.exe dist\
+          Compress-Archive -Force -Path cloudflare-ddns.ps1, install.ps1, install.bat, config.json.example, README.md, LICENSE `
+            -DestinationPath "dist\cloudflare-ddns-windows-v${{ steps.ver.outputs.version }}.zip"
+          Get-ChildItem dist
+
+      - name: Upload artifacts (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudflare-ddns-windows-v${{ steps.ver.outputs.version }}
+          path: dist/*
+
+      - name: Publish release (tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

@@ -4,11 +4,13 @@
 
 ## 这是什么
 
-两个 PowerShell 脚本，没有其他依赖：
+两个 PowerShell 脚本是核心，外加一层 Inno Setup 安装包壳：
 
 - `cloudflare-ddns.ps1`：主脚本。查公网 IPv4 → 与本地缓存比 → 必要时查询并更新 Cloudflare A 记录。
 - `install.bat`：双击一键安装，自动提权后调用 install.ps1。
 - `install.ps1`：安装、升级、卸载。复制主脚本到 `%ProgramData%\CloudflareDDNS`，保留已有 `config.json`，收紧目录权限，注册计划任务 `CloudflareDDNS`（SYSTEM，开机后 1 分钟 + 每 N 分钟，默认 5）。
+- `installer/cloudflare-ddns.iss`：Inno Setup 6 安装包。向导收集令牌（密码框）/区域 ID/记录名/间隔，升级时从已有 `config.json` 预填（可选键 MinAgree/RejectIPs/RecheckHours/IpSources 原样保留），写好 `config.json` 后调用同目录 `install.ps1 -IntervalMinutes N` 完成权限与计划任务——不要在 .iss 里复制任务注册逻辑。卸载调用 `install.ps1 -Uninstall`（保留配置）。界面英文（简体中文语言文件非 Inno 自带，避免编译依赖），版本号 `#define MyAppVersion` 默认 2.1.0，ISCC `/DMyAppVersion=` 可覆盖。
+- `.github/workflows/release.yml`：windows-latest + choco 装 Inno Setup 自动打包。推 `v*` 标签 → 编译 exe + 打 zip 并挂到 Release；手动 workflow_dispatch → 只出 artifact。
 
 运行时的全部状态都在安装目录里：`config.json`（含令牌）、`last_ip.txt`（缓存）、`ddns.log` / `ddns.log.1`。除此之外只有一个计划任务。没有服务、注册表项或开机启动项。
 
@@ -49,10 +51,10 @@ Select-String -Path .\*.ps1 -Pattern '[^\x00-\x7F]'
 ## 已验证与未验证
 
 - 已在 Windows 10 专业版、PowerShell 5.1 上实测：安装、`-Test`（代理关闭、规则模式 TUN 开启两种情况）、SYSTEM 定时运行、与 Cloudflare 核对。
-- **未实测**：修正权限步骤之后的 `install.ps1` 完整重跑（修正用的三条命令本身已在该机手动执行成功）；真实 IP 变化时的更新（PATCH）路径；Windows 11；Smart App Control 开启的机器；全局模式代理。
+- **未实测**：Inno Setup 安装包的编译与向导安装/升级预填/卸载（无 Windows 环境，仅静态自查）；修正权限步骤之后的 `install.ps1` 完整重跑（修正用的三条命令本身已在该机手动执行成功）；真实 IP 变化时的更新（PATCH）路径；Windows 11；Smart App Control 开启的机器；全局模式代理。
 
 ## 可以考虑的改进（都没做）
 
 - 连续失败时主动通知（例如写 Windows 事件日志或调用 webhook）。
 - IPv6（AAAA 记录）。
-- 发布带版本号的 Release（v2.0 已备：zip 含 cloudflare-ddns.ps1、install.ps1、install.bat、config.json.example、README.md、LICENSE）。
+- 发布带版本号的 Release（v2.0 zip 已备；v2.1 起推标签由 Actions 自动打包 exe + zip）。

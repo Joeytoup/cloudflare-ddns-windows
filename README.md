@@ -11,14 +11,29 @@ Windows 上的无界面 DDNS：以 SYSTEM 身份在后台定时运行，取本�
 - **令牌只有管理员能读**：安装时把目录权限收紧到 SYSTEM 和管理员。
 - **日志安静**：没变化不写日志；超过 1MB 自动轮换，保留上一份。
 
-## 安装 / 升级（同一条命令）
+## 安装 / 升级
 
 准备（只需一次）：
 
 1. 在 Cloudflare 创建 API 令牌：模板选"编辑区域 DNS"，区域资源只选要用的那个域名。
 2. 在 Cloudflare 里先手动建好那条 A 记录（内容随便填一个 IP，关闭代理小云朵）。脚本只更新、不创建记录。
 
-用**管理员** PowerShell，整段粘贴：
+### 方法一：安装包 exe（推荐）
+
+到 [Releases](https://github.com/Joeytoup/cloudflare-ddns-windows/releases) 下载 `cloudflare-ddns-windows-setup.exe`，双击运行。向导会依次让你填：
+
+1. **Cloudflare API token**（上面第 1 步创建的令牌，密码框显示）
+2. **Zone ID**（Cloudflare 域名概述页右下角的区域 ID）
+3. **Record name(s)**：要更新的记录名，如 `ddns.example.com`；多条用逗号分隔
+4. **Check interval**：检查间隔分钟数，默认 5
+
+填完点安装即可：配置写入 `C:\ProgramData\CloudflareDDNS\config.json`，目录权限收紧到只有 SYSTEM 和管理员，计划任务自动注册并试跑一次。升级时直接运行新版 exe，已有配置会自动预填，改不改都行；`MinAgree`、`RejectIPs` 等可选配置会原样保留。
+
+> exe 没有代码签名，Windows SmartScreen 可能提示"未知发布者"：点「更多信息」→「仍要运行」。开启了 Smart App Control 的电脑可能直接拦截未签名程序，这种情况用下面的 zip 方法。
+
+### 方法二：zip / 命令行（兜底）
+
+下载 Release 里的 zip，解压后双击 `install.bat`（会自动申请管理员权限）；或手动 Code → Download ZIP，解压后运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。也可以用管理员 PowerShell 整段粘贴：
 
 ```powershell
 $t = Join-Path $env:TEMP 'cfddns'
@@ -30,9 +45,8 @@ powershell -ExecutionPolicy Bypass -File (Get-ChildItem $t -Recurse -Filter inst
 Remove-Item $t -Recurse -Force
 ```
 
-也可以下载 Release 里的 `cloudflare-ddns-windows-v2.0.zip`，解压后双击 `install.bat`（会自动申请管理员权限）；或手动 Code → Download ZIP，解压后运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。
 
-- **首次安装**：安装后按提示填配置，再试跑：
+- **zip 方法首次安装**：安装后按提示填配置，再试跑（exe 方法已在向导里填好，跳过这步）：
 
 ```powershell
 notepad C:\ProgramData\CloudflareDDNS\config.json
@@ -52,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File C:\ProgramData\CloudflareDDNS\cloudflar
 
 看到 `Public IPv4 confirmed: x.x.x.x` 且这个 IP 是你的宽带公网 IP，就可以了。`-Test` 只显示、不修改。
 
-- **升级 / 重装 / 从 v1 升级**：还是上面那段。原来的 `config.json` 会保留，旧任务被替换，装完自动试跑一次。
+- **升级 / 重装 / 从 v1 升级**：运行新版 exe，或还是上面那段命令。原来的 `config.json` 会保留，旧任务被替换，装完自动试跑一次。
 
 安装位置是系统的 `%ProgramData%\CloudflareDDNS`（一般是 `C:\ProgramData\CloudflareDDNS`）：这是 Windows 给全机后台程序放数据的标准目录，安装时权限收紧到只有 SYSTEM 和管理员。不建议改到 `Program Files`（默认所有用户可读，令牌会暴露）。
 
@@ -106,7 +120,7 @@ Unregister-ScheduledTask -TaskName CloudflareDDNS -Confirm:$false
 Remove-Item C:\ProgramData\CloudflareDDNS -Recurse -Force
 ```
 
-手里有安装包时，等价命令是 `install.ps1 -Uninstall` 和 `install.ps1 -Uninstall -Purge`。彻底不用了，记得到 Cloudflare 把那个 API 令牌也删掉。
+用 exe 装的，也可以在 Windows「设置 → 应用」里卸载（删计划任务，保留配置和日志）。手里有安装包时，等价命令是 `install.ps1 -Uninstall` 和 `install.ps1 -Uninstall -Purge`。彻底不用了，记得到 Cloudflare 把那个 API 令牌也删掉。
 
 ## 排错
 
@@ -150,6 +164,7 @@ C:\ProgramData\CloudflareDDNS\
 
 ## 版本
 
+- **v2.1**（未发布）：Inno Setup 安装包 exe，向导引导填令牌/区域 ID/记录名/间隔，升级自动预填；GitHub Actions 推标签自动打包 exe + zip 并发布 Release。未在真实 Windows 上实测编译与安装。
 - **v2.0**（2026-12）：重写。SYSTEM 计划任务 + 安装脚本、国内查 IP 服务且两家一致才采信、定期与 Cloudflare 核对、多条记录、目录权限收紧、`-Test` 试跑、日志轮换。已在 Windows 10 专业版（PowerShell 5.1）实测：规则模式 TUN 开和关都取到真实 IP，SYSTEM 定时运行正常。
 - **v1**（2026-09）：初版，单脚本 + 手动 `schtasks`。
 

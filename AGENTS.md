@@ -7,6 +7,7 @@
 两个 PowerShell 脚本，没有其他依赖：
 
 - `cloudflare-ddns.ps1`：主脚本。查公网 IPv4 → 与本地缓存比 → 必要时查询并更新 Cloudflare A 记录。
+- `install.bat`：双击一键安装，自动提权后调用 install.ps1。
 - `install.ps1`：安装、升级、卸载。复制主脚本到 `%ProgramData%\CloudflareDDNS`，保留已有 `config.json`，收紧目录权限，注册计划任务 `CloudflareDDNS`（SYSTEM，开机后 1 分钟 + 每 N 分钟，默认 5）。
 
 运行时的全部状态都在安装目录里：`config.json`（含令牌）、`last_ip.txt`（缓存）、`ddns.log` / `ddns.log.1`。除此之外只有一个计划任务。没有服务、注册表项或开机启动项。
@@ -54,4 +55,4 @@ Select-String -Path .\*.ps1 -Pattern '[^\x00-\x7F]'
 
 - 连续失败时主动通知（例如写 Windows 事件日志或调用 webhook）。
 - IPv6（AAAA 记录）。
-- 发布带版本号的 Release。
+- 发布带版本号的 Release（v2.0 已备：zip 含 cloudflare-ddns.ps1、install.ps1、install.bat、config.json.example、README.md、LICENSE）。

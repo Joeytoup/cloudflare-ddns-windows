@@ -30,7 +30,7 @@ powershell -ExecutionPolicy Bypass -File (Get-ChildItem $t -Recurse -Filter inst
 Remove-Item $t -Recurse -Force
 ```
 
-也可以手动：Code → Download ZIP，解压后在该目录运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。
+也可以下载 Release 里的 `cloudflare-ddns-windows-v2.0.zip`，解压后双击 `install.bat`（会自动申请管理员权限）；或手动 Code → Download ZIP，解压后运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。
 
 - **首次安装**：安装后按提示填配置，再试跑：
 

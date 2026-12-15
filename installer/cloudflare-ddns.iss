@@ -111,7 +111,7 @@ begin
         'u':
           begin
             Hex := Copy(S, P + 1, 4);
-            Code := StrToIntDef('$' + Hex, -1);
+            Code := StrToInt64Def('$' + Hex, -1);
             if Code >= 0 then
             begin
               Result := Result + Chr(Code);
@@ -331,7 +331,7 @@ begin
       Result := False;
       Exit;
     end;
-    Interval := StrToIntDef(Trim(IntervalEdit.Text), 0);
+    Interval := StrToInt64Def(Trim(IntervalEdit.Text), 0);
     if (Interval < 1) or (Interval > 1440) then
     begin
       MsgBox('Check interval must be a whole number of minutes, 1 to 1440.',

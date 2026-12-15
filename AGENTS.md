@@ -57,4 +57,4 @@ Select-String -Path .\*.ps1 -Pattern '[^\x00-\x7F]'
 
 - 连续失败时主动通知（例如写 Windows 事件日志或调用 webhook）。
 - IPv6（AAAA 记录）。
-- 发布带版本号的 Release（v2.0 zip 已备；v2.1 起推标签由 Actions 自动打包 exe + zip）。
+- （已完成）带版本号的 Release：v2.0 zip、v2.1.0 exe+zip，推标签由 Actions 自动打包。
